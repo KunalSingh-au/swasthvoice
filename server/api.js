@@ -105,6 +105,19 @@ async function callSarvam(path, options, res, pick, timeout = 30000) {
   }
 }
 
+/** A public link should not be able to drain the account: cap all Sarvam calls per day. */
+function dailyCap(limit) {
+  let day = '';
+  let used = 0;
+  return (_req, res, next) => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (today !== day) [day, used] = [today, 0];
+    used += 1;
+    if (used > limit) return res.status(429).json({ error: 'This demo has reached its daily limit for Sarvam requests. Please try again tomorrow.' });
+    next();
+  };
+}
+
 /** Voice requests cost money, so cap them per visitor. */
 function rateLimit({ perMinute }) {
   const hits = new Map();
@@ -124,10 +137,12 @@ export function createApi() {
   if (process.env.TRUST_PROXY) api.set('trust proxy', 1); // set when hosting behind a proxy
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
   api.get('/api/voice/status', (_req, res) => res.json({ sarvamConfigured: Boolean(key()) }));
+  // Every route below calls Sarvam: require the key, and cap use per visitor and per day.
   api.use(
-    '/api/voice',
+    ['/api/voice/transcribe', '/api/voice/speak', '/api/ai', '/api/translate', '/api/detect'],
     (_req, res, next) => (key() ? next() : res.status(503).json({ error: 'Sarvam is not configured.' })),
     rateLimit({ perMinute: 60 }),
+    dailyCap(Number(process.env.DAILY_SARVAM_LIMIT) || 3000),
   );
 
   api.post('/api/voice/transcribe', upload.single('file'), (req, res) => {

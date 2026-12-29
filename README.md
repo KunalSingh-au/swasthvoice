@@ -1,132 +1,96 @@
 # SwasthVoice
 
-**Your health records. Your language. Your voice.**
+**The doctor speaks. The record writes itself. The patient asks in their own language.**
 
-SwasthVoice is a voice-first healthcare record assistant prototype for a small clinic. Doctors can dictate a consultation, review a locally structured clinical draft, edit it, and save it to fictional patient history. Patients can ask questions and retrieve answers from the selected patient's saved records.
+SwasthVoice is a voice-first record assistant for small clinics in India. A doctor dictates the visit in any Indian language, mixed with English if they like. Sarvam-105B fills in a structured consultation form, the doctor checks it, and it is saved. Later the patient asks questions out loud ("मुझे कौन सी दवा लेनी है?", "எனக்கு என்ன மருந்து?") and hears the answer in their own language. The answer is built from their saved records only.
 
-> Hackathon prototype using fictional demo data. It is not clinically validated, does not replace a clinician, and does not connect to ABHA or ABDM. A clinician must review and confirm every consultation draft.
+Built for the **Sarvam Year-End Hackathon 2026**.
 
-## Features
+- **Live demo:** _add your Render link here_
+- **Demo video:** [demo/swasthvoice-demo.mp4](demo/swasthvoice-demo.mp4)
 
-- Doctor consultation flow with browser microphone recognition and editable transcript.
-- Rule-based local extraction in English, Hindi and Kannada: symptoms, duration, diagnosis, any number of medicines (strength, frequency, duration), advice, and follow-up. Works without punctuation. Missing fields remain **Not identified**.
-- Patient assistant that answers from the selected patient's records in English, Hindi or Kannada, and speaks the answer when a voice is available. Each patient has a separate conversation.
-- Add your own (fictional) patients.
-- LocalStorage persistence, patient timeline, record search, prototype metrics, and reset demo data.
-- Optional server-side Sarvam proxy: Saaras v4 ASR and Bulbul v4 Flash TTS. The API key is never sent to the browser.
-- Responsive desktop and mobile interface.
+> Prototype with fictional patients. It is not a medical device, is not clinically validated and does not connect to ABHA/ABDM. A clinician checks every record before it is saved.
 
-## Simple workflow diagrams
+## Sarvam AI products used
 
-### Doctor consultation
+| Product | What it does in SwasthVoice | Code |
+| --- | --- | --- |
+| **Saaras v4** (speech to text) | Hears the doctor's dictation and the patient's spoken questions, in 11 languages. Long dictation is sent in 27-second parts. | [server/api.js](server/api.js), [src/hooks/useVoiceInput.js](src/hooks/useVoiceInput.js) |
+| **Bulbul v4 Flash** (text to speech) | Reads answers and take-home summaries aloud, with a native voice per language (e.g. `ritu_hi_medical`, `nila_ta_customer`). | [server/api.js](server/api.js) |
+| **Sarvam-105B** (chat, structured output) | Turns free dictation into the consultation form: symptoms, diagnosis, each medicine with its own dose, frequency and duration, advice, follow-up. | [server/api.js](server/api.js) |
+| **Sarvam Translate** (`sarvam-translate:v1`) | Answers, take-home summaries and the patient screen in Tamil, Telugu, Bengali, Marathi, Gujarati, Malayalam, Punjabi and Odia. | [src/services/assistantService.js](src/services/assistantService.js) |
+| **Text language identification** | Notices which language the patient typed in and answers in that language. | [src/services/assistantService.js](src/services/assistantService.js) |
 
-```mermaid
-flowchart LR
-  A[Choose patient and language] --> B[Speak into microphone]
-  B --> C[Transcript appears]
-  C --> D[Local deterministic extraction]
-  D --> E[Edit clinical draft]
-  E --> F{Clinician confirms?}
-  F -->|Yes| G[Save to this device]
-  G --> H[Patient record timeline]
-  F -->|No| E
-```
+## Languages
 
-### Voice provider and fallback
+English, हिन्दी, ಕನ್ನಡ, தமிழ், తెలుగు, বাংলা, मराठी, ગુજરાતી, മലയാളം, ਪੰਜਾਬੀ, ଓଡ଼ିଆ.
 
-```mermaid
-flowchart TD
-  A[Microphone request] --> B{Sarvam key configured?}
-  B -->|Yes| C[Saaras v4 via protected server proxy]
-  C -->|Error or unavailable| D[Browser SpeechRecognition]
-  B -->|No| D
-  E[Assistant answer text] --> F{Sarvam key configured?}
-  F -->|Yes| G[Bulbul v4 Flash via protected server proxy]
-  G -->|Error or unavailable| H[Browser speechSynthesis]
-  F -->|No| H
-  D --> I[Editable transcript]
-  H --> J[Answer remains visible as text]
-```
+English, Hindi and Kannada also work **without** a Sarvam key: built-in rules understand dictation and answer questions in those three languages, using the browser's own speech. The other eight need Sarvam.
 
-### Patient question
+## How it works
 
 ```mermaid
 flowchart LR
-  A[Patient asks a question] --> B[Local intent rules]
-  B --> C[Search selected patient's LocalStorage records]
-  C --> D[Build answer from matching record]
-  D --> E[Show answer]
-  D --> F[Speak answer when supported]
+  A[Doctor dictates, any language] -->|Saaras v4| B[Transcript]
+  B -->|Sarvam-105B, structured output| C[Draft form]
+  C --> D{Doctor checks and edits}
+  D -->|Save| E[(Patient record)]
+  F[Patient asks, any language] -->|Saaras v4 + language ID| G[Question]
+  G -->|Sarvam Translate| H[Look up in this patient's records only]
+  E --> H
+  H -->|Sarvam Translate| I[Answer in patient's language]
+  I -->|Bulbul v4 Flash| J[Spoken answer]
 ```
 
-## Technology and architecture
+**Safety by design**
 
-- React, Vite, JavaScript, CSS
-- LocalStorage for prototype data
-- Browser `SpeechRecognition` / `webkitSpeechRecognition` and `speechSynthesis` as no-key defaults
-- Optional Express proxy reads `SARVAM_API_KEY` from server environment. Client code only calls `/api/voice/*`.
-- No LLM is used for medical structuring, symptom or diagnosis extraction, patient intent, or record retrieval.
+- The language model only fills in a form, and the doctor checks every field. Anything not said stays "Not identified" and is highlighted.
+- Patient answers are never written by a language model. The facts come from the saved record through fixed rules, and Sarvam Translate only changes the language. The app cannot make up a dose.
+- If any Sarvam call fails, the app falls back to built-in rules and browser speech, and says so.
+- The API key stays on the server. Every Sarvam route has a per-visitor rate limit and a daily cap (`DAILY_SARVAM_LIMIT`, default 3000).
 
-```text
-src/
-  data/demoData.js                 Fictional patients and sample records
-  pages/App.jsx                    Main app flows and page navigation
-  services/voiceService.js         Provider routing and speech interface
-  services/speechRecognitionService.js
-  services/speechSynthesisService.js
-  services/sarvamService.js        Browser-to-proxy requests (no secret)
-  hooks/useVoiceInput.js           Microphone handling for both providers
-  data/lexicon.js                  English / Hindi / Kannada vocabulary
-  utils/clinical.js                Deterministic extraction and record Q&A
-server/api.js                      Key-protected Sarvam proxy
-server/index.js                    Static server for the built app
-```
+## Try it in one minute
 
-## Run locally
+1. **Doctor consultation:** tap the microphone and speak a visit, or choose **Load typed example**. Tap **Fill in the form**, check the fields, then **Confirm and save record**.
+2. **Patient records:** open the record, pick a language and tap **▶ Patient summary** to hear it explained. **Copy for WhatsApp / SMS** puts the text on the clipboard.
+3. **Patient assistant:** pick a language, tap the big microphone and ask "What medicines do I need to take?"
 
-1. Install Node.js 20 or newer.
-2. Install dependencies: `npm install`
-3. Start Vite: `npm run dev`
-4. Open the URL printed by Vite (typically `http://localhost:5173`). The voice API runs inside the same dev server.
-5. Allow microphone permission when prompted. Use Chrome or Edge for the best chance of browser speech recognition support; availability and language accuracy vary by browser/device.
+## Run it locally
 
-For Sarvam voice, copy `.env.example` to `.env`, add your key and restart. Run the tests with `npm test`; run the production build with `npm run preview`.
-
-Browser voice mode requires no API key. Chrome may send microphone audio to Google for recognition. In a secure context such as localhost, microphone access is provided by the user's browser; Docker does not access the microphone itself.
-
-## Run with Docker Compose
+Needs Node.js 20.12 or newer and Chrome or Edge.
 
 ```sh
-docker compose up --build
+npm install
+cp .env.example .env     # then put your key from https://indus.sarvam.ai/key-management in SARVAM_API_KEY
+npm run dev              # open the printed URL, usually http://localhost:5173
 ```
 
-Open `http://localhost:3000`. Docker needs no `.env` file and starts in browser voice mode. Microphone permission is still granted by the browser on the host device. For optional Sarvam mode, set `SARVAM_API_KEY` in the shell or `.env` file before starting Compose. Do not commit `.env` or the real key.
+Without a key the app runs in browser voice mode (English, Hindi, Kannada). `npm test` runs the extraction and answer tests. `npm run preview` builds and serves the production version on port 3000.
 
-## Demo in three minutes
+## Deploy (free) on Render
 
-1. Open **Doctor consultation** and choose Ramesh Kumar or another demo patient.
-2. Pick English (India), Hindi, or Kannada. Tap the microphone and speak a consultation. If the browser blocks speech recognition, allow microphone access or choose **Load typed example** (clearly marked as typed demo text).
-3. Select **Organize clinical draft**, review and edit fields, then **Confirm and save record**.
-4. Go to **Patient assistant**, choose the same patient, ask “What medicines do I need to take?” and select **Listen to answer**.
-5. Open **Patient records** to show the saved timeline entry.
+1. Push this repo to GitHub.
+2. On [render.com](https://render.com): **New → Blueprint**, pick the repo. Render reads [render.yaml](render.yaml).
+3. Paste your Sarvam key when asked for `SARVAM_API_KEY`, then deploy. Microphone access works because Render serves over HTTPS.
 
-## Voice implementation and limitations
+The free plan sleeps when idle, so the first visit can take about a minute.
 
-- Browser mode uses actual Web Speech API recognition when available; it does not fake recording. Unsupported browsers receive a text editor fallback.
-- Browser speech synthesis speaks responses when the browser provides it. Text remains visible if audio is unavailable.
-- With a server-side `SARVAM_API_KEY`, the proxy uses Sarvam `saaras:v4` for captured microphone audio and `bulbul:v4-flash` for spoken output. Sarvam accepts 30 seconds per request, so longer dictation is sent in 27-second parts; a word spoken exactly at a boundary may be cut. After a Sarvam recognition error, the next tap uses browser recognition. TTS errors fall back to browser speech synthesis.
-- Most computers, including Macs, have no Kannada system voice. Without Sarvam, Kannada answers appear as text only.
-- Hindi and Kannada wording has not been reviewed by a native-speaking clinician. Advice or diagnoses outside the built-in phrase list are shown in the words the clinician used.
-- The server listens on this computer only unless `HOST` is set, and limits voice requests to 40 a minute per visitor.
-- Indian-language recognition quality and available voices vary. This prototype does not claim perfect accuracy for any language or accent.
-- LocalStorage is not an encrypted medical database. Data is fictional and stays in the browser profile for this demo.
+## Project layout
 
-## Safety and prototype limits
+```text
+server/api.js                      Sarvam proxy: Saaras, Bulbul, Sarvam-105B, Translate, language ID
+server/index.js                    Serves the built app and the API
+src/pages/App.jsx                  Screens
+src/services/assistantService.js   Drafts, answers, summaries and translation
+src/services/sarvamService.js      Browser calls to the proxy (never sees the key)
+src/hooks/useVoiceInput.js         Microphone handling for Sarvam and browser speech
+src/utils/clinical.js              Built-in rules for English, Hindi and Kannada
+src/data/lexicon.js                Vocabulary and the language list
+test/clinical.test.js              Tests
+```
 
-All sample names, IDs, histories, and records are fictional. Extracted notes are drafts, not prescriptions or medical advice. Extraction uses deterministic phrase rules and may miss or misread clinical language; a clinician must inspect every field. Patient answers are assembled only from the currently selected patient's available demo records. No ABHA/ABDM, clinic system, cloud database, real patient data upload, or clinical validation is implemented.
+## Limits
 
-## Future roadmap
-
-- Improve local-language phrase coverage with clinician-reviewed test transcripts.
-- Add explicit data export and per-patient consent flows before any real-world data use.
-- Replace browser-only persistence with an appropriately secured backend only after privacy and clinical governance review.
+- Records are kept in the browser (localStorage), unencrypted. Use made-up patients only.
+- The Hindi and Kannada built-in phrases, and the translated text, have not been reviewed by native-speaking clinicians.
+- Speech recognition quality varies with microphone, accent and background noise. The transcript can always be edited.

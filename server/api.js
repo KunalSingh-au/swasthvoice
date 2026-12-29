@@ -41,41 +41,16 @@ const language = (value) => (LANGUAGES.includes(value) ? value : 'en-IN');
 const MISSING = 'Not identified';
 const text = (value, max = 300) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : MISSING);
 
-// Structured output for Sarvam-105B. Every field is required so the draft always has the same shape.
-const field = (description) => ({ type: 'string', description });
-const DRAFT_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['symptoms', 'duration', 'diagnosis', 'medicines', 'advice', 'followUp'],
-  properties: {
-    symptoms: field('Symptoms the patient has, comma separated, in English. Leave out symptoms the doctor says are absent.'),
-    duration: field('How long the symptoms have lasted, e.g. "3 days".'),
-    diagnosis: field('The diagnosis the doctor states, in English.'),
-    medicines: {
-      type: 'array',
-      items: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['name', 'dosage', 'frequency', 'duration'],
-        properties: {
-          name: field('Medicine name in English, e.g. "Paracetamol".'),
-          dosage: field('Strength, e.g. "650 mg".'),
-          frequency: field('How often, e.g. "Twice daily".'),
-          duration: field('For how long, e.g. "3 days".'),
-        },
-      },
-    },
-    advice: field('Advice for the patient other than medicines, in English.'),
-    followUp: field('When to come back, e.g. "In 5 days" or "If symptoms persist".'),
-  },
-};
+const REGISTER_PROMPT = `A person is registering at a clinic by speaking, in any Indian language. Reply with only one JSON object and no other text: {"name": full name in English letters, "age": age in years as a number, "sex": "Female", "Male" or "Other" (infer from gendered grammar or the name; "Other" only if unclear), "district": town or district in English, "history": known illness or allergy in short English}. Use null for anything not said. Never invent details.`;
 const STRUCTURE_PROMPT = `You fill in a clinic consultation form from a doctor's dictated notes. The notes may be in any Indian language, mixed with English, and may have no punctuation.
 Rules:
 - Use only what the doctor said. Never add a symptom, diagnosis, medicine, dose or instruction that was not said.
 - If something was not said, write exactly "${MISSING}".
 - Medicines the doctor says to stop, or the patient is allergic to, are not prescriptions: leave them out.
 - Give each medicine only the details said for that medicine. Do not copy a dose or duration from another medicine.
-- Write every value in short, plain English.`;
+- Write every value in short, plain English.
+Reply with only one JSON object and no other text, in this shape:
+{"symptoms": "symptoms the patient has, comma separated (leave out ones the doctor says are absent)", "duration": "how long, e.g. 3 days", "diagnosis": "the diagnosis the doctor states", "medicines": [{"name": "e.g. Paracetamol", "dosage": "e.g. 650 mg", "frequency": "e.g. Twice daily", "duration": "e.g. 5 days"}], "advice": "advice other than medicines", "followUp": "when to come back, e.g. On Monday"}`;
 
 function explain(status, data) {
   if (status === 401 || status === 403) return 'The Sarvam API key was rejected.';
@@ -190,8 +165,7 @@ export function createApi() {
           model: 'sarvam-105b',
           reasoning_effort: 'low',
           temperature: 0.1,
-          max_tokens: 2048,
-          response_format: { type: 'json_schema', json_schema: { name: 'consultation', strict: true, schema: DRAFT_SCHEMA } },
+          max_tokens: 8000, // reasoning tokens count too: a small budget cut the answer off
           messages: [
             { role: 'system', content: STRUCTURE_PROMPT },
             { role: 'user', content: transcript.slice(0, 6000) },
@@ -202,7 +176,8 @@ export function createApi() {
       (data) => {
         let draft;
         try {
-          draft = JSON.parse(data.choices?.[0]?.message?.content || '');
+          // Sarvam-105B's strict JSON mode was unreliable; it follows a plain JSON instruction well.
+          draft = JSON.parse((data.choices?.[0]?.message?.content || '').match(/\{[\s\S]*\}/)?.[0] || '');
         } catch {
           throw new Error('Sarvam-105B did not return a readable draft.');
         }
@@ -222,6 +197,50 @@ export function createApi() {
             followUp: text(draft.followUp),
           },
         };
+      },
+      45000,
+    );
+  });
+
+  // Spoken self-registration ("my name is…, I am 45, from Patna") into a patient profile.
+  api.post('/api/ai/register', express.json({ limit: '20kb' }), (req, res) => {
+    const said = req.body?.transcript;
+    if (!said || typeof said !== 'string') return res.status(400).json({ error: 'Transcript is required.' });
+    return callSarvam(
+      '/v1/chat/completions',
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'sarvam-105b',
+          reasoning_effort: 'low',
+          temperature: 0.2,
+          max_tokens: 8000,
+          messages: [
+            { role: 'system', content: REGISTER_PROMPT },
+            { role: 'user', content: said.slice(0, 2000) },
+          ],
+        }),
+      },
+      res,
+      (data) => {
+        let found;
+        try {
+          found = JSON.parse((data.choices?.[0]?.message?.content || '').match(/\{[\s\S]*\}/)?.[0] || '');
+        } catch {
+          throw new Error('Sarvam-105B did not return readable details.');
+        }
+        // Placeholders such as "..." count as not said.
+        const said = (value, max) => (typeof value === 'string' && /[\p{L}\p{N}]/u.test(value) ? text(value, max) : MISSING);
+        const age = Number.parseInt(String(found.age).replace(/\D+/g, ''), 10);
+        const profile = {
+          name: said(found.name, 60),
+          age: age > 0 && age < 121 ? age : null,
+          sex: ['Female', 'Male', 'Other'].includes(found.sex) ? found.sex : 'Other',
+          district: said(found.district, 60),
+          history: said(found.history, 200),
+        };
+        if (profile.name === MISSING && !profile.age) throw new Error('No name or age was heard.');
+        return { profile };
       },
       45000,
     );

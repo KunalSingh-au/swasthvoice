@@ -3,14 +3,15 @@ import { seedPatients, seedRecords } from '../data/demoData';
 import { BUILT_IN, EXAMPLES, LANGUAGES, SUGGESTIONS, TEST_LINE } from '../data/lexicon';
 import { isMissing, localDate, medicinesOf, MISSING } from '../utils/clinical';
 import { answerQuestion, organizeConsultation, summarize, translateInterface } from '../services/assistantService';
-import { getVoiceStatus } from '../services/sarvamService';
+import { getVoiceStatus, registerWithSarvam } from '../services/sarvamService';
+import { conditionsIn, CONDITIONS, DISTRICTS, hotspots, WEEKLY } from '../data/publicHealth';
 import { speak, stopAllSpeech } from '../services/voiceService';
 import { useVoiceInput } from '../hooks/useVoiceInput';
 
 const SARVAM_PRODUCTS = [
   ['Saaras v4', 'Speech to text: hears the doctor and the patient'],
   ['Bulbul v4 Flash', 'Text to speech: reads answers aloud in 11 languages'],
-  ['Sarvam-105B', 'Fills in the consultation form from free dictation'],
+  ['Sarvam-105B', 'Fills in prescriptions and voice registrations from free speech'],
   ['Sarvam Translate', 'Answers and summaries in the patient’s language'],
   ['Language identification', 'Answers in the language the patient typed'],
 ];
@@ -33,7 +34,7 @@ const PAGE_NAMES = {
   doctor: 'Doctor consultation',
   assistant: 'Patient assistant',
   records: 'Patient records',
-  impact: 'Impact',
+  impact: 'Public health',
   settings: 'Settings',
 };
 const ASSISTANT_TEXT = {
@@ -58,6 +59,10 @@ const ASSISTANT_TEXT = {
 };
 const NO_MESSAGES = [];
 const VOICE_SOURCE = 'Doctor voice consultation';
+const RECORD_TYPES = ['Consultation', 'Pharmacy dispense', 'Lab report'];
+const EMPTY_REG = { name: '', age: '', sex: 'Female', district: '', history: '' };
+// Demo only: a real ABHA number is issued by the National Health Authority after Aadhaar or mobile verification.
+const demoAbha = () => `91-${Array.from({ length: 3 }, () => String(Math.floor(1000 + Math.random() * 9000))).join('-')}`;
 const initials = (name) =>
   name
     .split(/\s+/)
@@ -134,6 +139,10 @@ function App() {
   const [recordFilter, setRecordFilter] = useState('All');
   const [selectedId, setSelectedId] = useState(null);
   const [addingPatient, setAddingPatient] = useState(false);
+  const [reg, setReg] = useState(EMPTY_REG);
+  const [regText, setRegText] = useState('');
+  const [registering, setRegistering] = useState(false);
+  const voiceTarget = useRef('main'); // 'register' while the patient speaks their details
   const conversation = useRef(null);
   const draftPanel = useRef(null);
   const dictated = useRef(''); // text already in the box when dictation starts
@@ -164,14 +173,35 @@ function App() {
   const text = builtIn ? ASSISTANT_TEXT[lang] : { ...ASSISTANT_TEXT['en-IN'], ...translated };
   const suggestions = builtIn ? SUGGESTIONS[lang] : translated ? [translated.s0, translated.s1, translated.s2, translated.s3] : SUGGESTIONS['en-IN'];
   const testLine = builtIn ? TEST_LINE[lang] : translated?.test || TEST_LINE['en-IN'];
+  const weekly = useMemo(() => {
+    const table = structuredClone(WEEKLY);
+    const weekAgo = localDate(new Date(Date.now() - 7 * 86400000));
+    for (const r of records) {
+      const district = patients.find((p) => p.id === r.patientId)?.district;
+      if (!table[district] || r.date < weekAgo) continue;
+      for (const c of conditionsIn(r)) table[district][c][3] += 1;
+    }
+    return table;
+  }, [records, patients]);
+  const hotspotList = hotspots(weekly);
   const languageName = LANGUAGES.find(([code]) => code === lang)?.[2];
 
   const voice = useVoiceInput({
     language: lang,
     enhanced: provider,
     continuous: page === 'doctor',
-    onText: (heard) => (page === 'assistant' ? setQuestion(heard) : setTranscript([dictated.current, heard].filter(Boolean).join(' '))),
-    onDone: (heard) => (page === 'assistant' ? ask(heard) : setStatus('Here’s what we heard. Check it, then organize the draft.')),
+    onText: (heard) =>
+      voiceTarget.current === 'register'
+        ? setRegText(heard)
+        : page === 'assistant'
+          ? setQuestion(heard)
+          : setTranscript([dictated.current, heard].filter(Boolean).join(' ')),
+    onDone: (heard) =>
+      voiceTarget.current === 'register'
+        ? setStatus('Here’s what we heard. Tap “Fill in my details”.')
+        : page === 'assistant'
+          ? ask(heard)
+          : setStatus('Here’s what we heard. Check it, then organize the draft.'),
     onError: setStatus,
     onSarvamFailed: (message) => {
       setSarvamInputFailed(true);
@@ -179,14 +209,31 @@ function App() {
     },
   });
   const { listening } = voice;
-  const startListening = () => {
+  const startListening = (target = 'main') => {
+    voiceTarget.current = target;
     setStatus('');
     setNotice('');
     stopAllSpeech(); // otherwise the microphone hears the app talking
     setSpeakingText('');
     dictated.current = transcript.trim();
     setQuestion('');
+    if (target === 'register') setRegText('');
     voice.start();
+  };
+  const fillRegistration = async () => {
+    if (!regText.trim() || registering) return;
+    voice.cancel();
+    setRegistering(true);
+    try {
+      const found = await registerWithSarvam(regText);
+      const known = (v) => (v && !isMissing(v) ? v : '');
+      setReg({ name: known(found.name), age: found.age ? String(found.age) : '', sex: found.sex, district: known(found.district), history: known(found.history) });
+      setStatus('Details filled in. Check them, then create the ABHA-linked profile.');
+    } catch (error) {
+      setStatus(`Could not read the details: ${error.message} Please type them instead.`);
+    } finally {
+      setRegistering(false);
+    }
   };
 
   useEffect(() => {
@@ -267,8 +314,9 @@ function App() {
         .map((m) => Object.fromEntries(medicineFields.map(([key]) => [key, filled(m[key])]))),
       id: `REC-${Date.now()}`,
       date: localDate(),
-      type: 'Consultation',
+      type: draft.type || 'Consultation',
       source: VOICE_SOURCE,
+      abhaLinked: Boolean(patients.find((p) => p.id === draft.patientId)?.abha),
     };
     setRecords((prev) => [entry, ...prev]);
     setDraft(null);
@@ -277,7 +325,8 @@ function App() {
     setRecordFilter('All');
     setPatientId(entry.patientId);
     setSelectedId(entry.id);
-    setStatus(`Saved to ${nameOf(entry.patientId)}’s records.`);
+    const abha = patients.find((p) => p.id === entry.patientId)?.abha;
+    setStatus(abha ? `Saved and linked to ${nameOf(entry.patientId)}’s ABHA ${abha} (demo).` : `Saved to ${nameOf(entry.patientId)}’s records.`);
     setPage('records');
   };
   const ask = async (value = question) => {
@@ -331,18 +380,25 @@ function App() {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const next = Math.max(...patients.map((p) => Number(p.id.replace(/\D/g, '')) || 0)) + 1;
+    const name = form.get('name').trim();
     const added = {
       id: `SV-${next}`,
-      name: form.get('name').trim(),
+      abha: demoAbha(),
+      abhaAddress: `${name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')}@sbx`,
+      name,
       age: Number(form.get('age')),
       sex: form.get('sex'),
+      district: form.get('district').trim(),
       history: form.get('history').trim() || 'No history recorded yet.',
+      registeredByVoice: Boolean(regText.trim()),
     };
     if (!added.name) return;
+    setReg(EMPTY_REG);
+    setRegText('');
     setPatients((prev) => [...prev, added]);
     setPatientId(added.id);
     setAddingPatient(false);
-    setStatus(`${added.name} added.`);
+    setStatus(`${added.name} registered with ABHA ${added.abha} (demo).`);
   };
   const reset = () => {
     if (!window.confirm('Delete everything you added and go back to the original demo data?')) return;
@@ -358,7 +414,7 @@ function App() {
     ['doctor', 'Doctor consultation', 'doctor'],
     ['assistant', 'Patient assistant', 'voice'],
     ['records', 'Patient records', 'records'],
-    ['impact', 'Impact', 'impact'],
+    ['impact', 'Public health', 'impact'],
   ];
   const selector = (
     <select value={patientId} onChange={(e) => setPatientId(e.target.value)} aria-label="Select demo patient">
@@ -383,7 +439,7 @@ function App() {
   const mic = (
     <button
       className={`mic ${listening ? 'live' : ''}`}
-      onClick={listening ? voice.stop : startListening}
+      onClick={listening ? voice.stop : () => startListening()}
       disabled={voice.busy}
       aria-label={listening ? 'Stop listening' : 'Start microphone'}
     >
@@ -400,7 +456,7 @@ function App() {
           <div className="brand-mark">✳</div>
           <div>
             <strong>SwasthVoice</strong>
-            <small>CARE, IN YOUR WORDS</small>
+            <small>ABHA, ONE VOICE AWAY</small>
           </div>
         </div>
         <div className="prototype">
@@ -485,18 +541,22 @@ function App() {
             <section className="hero">
               <div className="hero-copy">
                 <div className="eyebrow">
-                  <span className="spark">✳</span> HEALTHCARE, MADE HUMAN
+                  <span className="spark">✳</span> VOICE-FIRST ABHA
                 </div>
                 <h1>
-                  Your health records.
+                  94 crore ABHA accounts.
                   <br />
                   <em>
-                    Your language.
+                    Now fill them,
                     <br />
-                    Your voice.
+                    by voice.
                   </em>
                 </h1>
-                <p>Give every consultation a voice, and every patient a clearer way back to their care.</p>
+                <p>
+                  Most ABHA health accounts stay empty after registration: typing into portals is slow for clinics, and PDFs and OTPs are hard for
+                  patients. SwasthVoice lets people register, doctors and pharmacies record, and patients ask, all by speaking in their own
+                  language.
+                </p>
                 <div className="hero-actions">
                   <button className="primary" onClick={() => setPage('doctor')}>
                     Start a voice consultation <span>↗</span>
@@ -506,7 +566,7 @@ function App() {
                   </button>
                 </div>
                 <div className="trust-note">
-                  <span>✳</span> Demo only. A clinician reviews every record before it is saved.
+                  <span>✳</span> Demo with fictional patients and sample ABHA numbers. A clinician reviews every record before it is saved.
                 </div>
               </div>
               <div className="hero-art">
@@ -532,9 +592,9 @@ function App() {
               </div>
             </section>
             <div className="metrics">
-              <Metric number={records.length} label="records in demo" />
-              <Metric number={patients.length} label="fictional patients" />
-              <Metric number={allQuestions} label="assistant questions" />
+              <Metric number={records.filter((r) => patients.find((p) => p.id === r.patientId)?.abha).length} label="records linked to ABHA" />
+              <Metric number={patients.filter((p) => records.filter((r) => r.patientId === p.id).length > 1).length} label="patients with repeat records" />
+              <Metric number={allQuestions} label="questions asked by voice" />
               <div className="metric-note">
                 Prototype data
                 <br />
@@ -554,16 +614,16 @@ function App() {
               <Workflow
                 icon="doctor"
                 number="01"
-                title="Doctor consultation"
-                text="Speak naturally. Review a structured draft. Save it to the patient’s demo history."
-                action="Start consultation"
+                title="Clinic, pharmacy or lab"
+                text="Register a patient by voice, speak the visit, check the form, and link it to their ABHA. No typing into portals."
+                action="Start recording"
                 onClick={() => setPage('doctor')}
               />
               <Workflow
                 icon="voice"
                 number="02"
                 title="Patient voice assistant"
-                text="Ask a question in your language and hear a clear answer from saved records."
+                text="No PDFs, no OTPs. Ask in any of 11 Indian languages and hear the answer from your ABHA-linked records."
                 action="Ask about records"
                 onClick={() => setPage('assistant')}
               />
@@ -600,19 +660,21 @@ function App() {
               <div className="panel how-panel">
                 <span className="eyebrow">HOW IT WORKS</span>
                 <h3>
-                  From spoken words
+                  Every record linked
                   <br />
-                  to clearer care.
+                  helps the whole country.
                 </h3>
                 <div className="mini-flow">
-                  <span>Speak</span>
+                  <span>Register</span>
                   <i>→</i>
-                  <span>Review</span>
+                  <span>Record</span>
                   <i>→</i>
-                  <span>Retrieve</span>
+                  <span>Ask</span>
+                  <i>→</i>
+                  <span>Detect</span>
                 </div>
                 <button className="text-button" onClick={() => setPage('impact')}>
-                  Explore the flow <span>↗</span>
+                  See the public-health view <span>↗</span>
                 </button>
               </div>
             </div>
@@ -621,9 +683,9 @@ function App() {
         {page === 'doctor' && (
           <section className="page">
             <PageHeading
-              eyebrow="DOCTOR WORKSPACE"
-              title="A consultation, in your words."
-              subtitle="Speak naturally. We’ll organize the details for your review."
+              eyebrow="CLINIC · PHARMACY · LAB"
+              title="Speak it. It’s on their ABHA."
+              subtitle="No typing into portals. Speak the visit, check the form, and it links to the patient’s ABHA."
             />
 
             <div className="doctor-layout">
@@ -634,23 +696,54 @@ function App() {
                     <h3>Choose who you’re seeing</h3>
                   </div>
                   <button className="text-button" onClick={() => setAddingPatient((open) => !open)}>
-                    {addingPatient ? 'Cancel' : '＋ New patient'}
+                    {addingPatient ? 'Cancel' : '＋ Register patient'}
                   </button>{' '}
                 </div>
                 {addingPatient ? (
                   <form className="patient-form" onSubmit={addPatient}>
+                    <div className="voice-register">
+                      <b>Register by voice</b>
+                      <small>
+                        {sarvamConfigured
+                          ? 'The patient says their name, age and town in any Indian language.'
+                          : 'Needs a Sarvam key. Type the details below instead.'}
+                      </small>
+                      <div className="voice-register-row">
+                        <button
+                          type="button"
+                          className={`mic small ${listening && voiceTarget.current === 'register' ? 'live' : ''}`}
+                          onClick={listening ? voice.stop : () => startListening('register')}
+                          disabled={!sarvamConfigured || voice.busy || registering}
+                          aria-label={listening ? 'Stop listening' : 'Speak registration details'}
+                        >
+                          <span className="mic-icon">
+                            <Icon name="voice" />
+                          </span>
+                          <span>{listening && voiceTarget.current === 'register' ? 'Stop' : 'Speak'}</span>
+                        </button>
+                        <textarea
+                          value={regText}
+                          onChange={(e) => setRegText(e.target.value)}
+                          placeholder="मेरा नाम सुनीता देवी है, मेरी उम्र 45 साल है, मैं पटना से हूँ…"
+                          aria-label="What the patient said"
+                        />
+                      </div>
+                      <button type="button" className="secondary" onClick={fillRegistration} disabled={!sarvamConfigured || !regText.trim() || registering}>
+                        {registering ? 'Sarvam-105B is reading…' : 'Fill in my details'}
+                      </button>
+                    </div>
                     <label>
                       Full name
-                      <input name="name" required autoFocus maxLength="60" />
+                      <input name="name" required maxLength="60" value={reg.name} onChange={(e) => setReg({ ...reg, name: e.target.value })} />
                     </label>
                     <div>
                       <label>
                         Age
-                        <input name="age" type="number" min="0" max="120" required />
+                        <input name="age" type="number" min="0" max="120" required value={reg.age} onChange={(e) => setReg({ ...reg, age: e.target.value })} />
                       </label>
                       <label>
                         Sex
-                        <select name="sex">
+                        <select name="sex" value={reg.sex} onChange={(e) => setReg({ ...reg, sex: e.target.value })}>
                           <option>Female</option>
                           <option>Male</option>
                           <option>Other</option>
@@ -658,11 +751,15 @@ function App() {
                       </label>
                     </div>
                     <label>
-                      Known history (optional)
-                      <input name="history" maxLength="200" />
+                      Town or district
+                      <input name="district" maxLength="60" value={reg.district} onChange={(e) => setReg({ ...reg, district: e.target.value })} />
                     </label>
-                    <button className="primary">Add patient</button>
-                    <small>Demo app: use made-up details only.</small>
+                    <label>
+                      Known history (optional)
+                      <input name="history" maxLength="200" value={reg.history} onChange={(e) => setReg({ ...reg, history: e.target.value })} />
+                    </label>
+                    <button className="primary">Create ABHA-linked profile</button>
+                    <small>Demo: a sample ABHA number is generated. Real ABHA creation needs Aadhaar or mobile OTP through ABDM. Use made-up details only.</small>
                   </form>
                 ) : (
                   selector
@@ -674,7 +771,13 @@ function App() {
                     <p>
                       {patient.age} years · {patient.sex}
                     </p>
-                    <span className="patient-id">{patient.id}</span>
+                    <span className="patient-id">{patient.abha ? `ABHA ${patient.abha}` : patient.id}</span>
+                    {patient.abhaAddress && (
+                      <small className="abha-address">
+                        {patient.abhaAddress}
+                        {patient.district ? ` · ${patient.district}` : ''}
+                      </small>
+                    )}
                   </div>
                 </div>
                 <div className="patient-context">
@@ -836,13 +939,21 @@ function App() {
                     </div>
                   ))}
                 </div>
+                <label className="record-type">
+                  Record type
+                  <select value={draft.type || 'Consultation'} onChange={(e) => updateDraft('type', e.target.value)}>
+                    {RECORD_TYPES.map((t) => (
+                      <option key={t}>{t}</option>
+                    ))}
+                  </select>
+                </label>
                 <div className="safety-copy">This is a demo-generated draft, not a prescription. Please confirm each detail before saving.</div>
                 <div className="actions-row">
                   <button className="secondary" onClick={() => setDraft(null)}>
                     Back to transcript
                   </button>
                   <button className="primary" onClick={saveRecord}>
-                    Confirm and save record <span>✓</span>
+                    {patient.abha ? 'Save and link to ABHA' : 'Confirm and save record'} <span>✓</span>
                   </button>
                 </div>
               </div>
@@ -854,7 +965,7 @@ function App() {
             <PageHeading
               eyebrow="PATIENT VOICE ASSISTANT"
               title="Your records, easy to ask about."
-              subtitle="Ask in your own words. Answers come from this patient’s saved demo records."
+              subtitle="Ask in your own words. No PDFs, no OTPs. Ask out loud and hear the answer from the records linked to your ABHA."
             />
             <div className="assistant-layout">
               <div className="assistant-main panel">
@@ -877,7 +988,7 @@ function App() {
                     <div className="empty-conversation">
                       <button
                         className={`big-mic ${listening ? 'live' : ''}`}
-                        onClick={listening ? voice.stop : startListening}
+                        onClick={listening ? voice.stop : () => startListening()}
                         disabled={voice.busy || answering}
                         aria-label={listening ? 'Stop listening' : 'Ask by voice'}
                       >
@@ -1019,6 +1130,7 @@ function App() {
                   <option>All</option>
                   <option>Consultation</option>
                   <option>Lab report</option>
+                  <option>Pharmacy dispense</option>
                 </select>
               </div>
               <button className="secondary" onClick={reset}>
@@ -1060,7 +1172,9 @@ function App() {
                       {selectedRecord.type.toUpperCase()} · {selectedRecord.date}
                     </span>
                     <h2>{selectedRecord.complaint}</h2>
-                    <span className="saved-badge">✓ Saved to SwasthVoice demo records</span>
+                    <span className="saved-badge">
+                      {patient.abha ? `✓ Linked to ABHA ${patient.abha} (demo)` : '✓ Saved to SwasthVoice demo records'}
+                    </span>
                     <div className="detail-grid">
                       {fields.map(([key, label]) => (
                         <div key={key}>
@@ -1144,78 +1258,102 @@ function App() {
         {page === 'impact' && (
           <section className="page">
             <PageHeading
-              eyebrow="PROTOTYPE IMPACT"
-              title="Small steps toward clearer care."
-              subtitle="These are prototype activity counts, not real-world health outcomes."
+              eyebrow="PUBLIC HEALTH VIEW"
+              title="When records flow, hotspots show."
+              subtitle="What a district health team could see once clinics link visits to ABHA: de-identified counts, no names. Fictional figures; this week also counts records saved here."
             />
             <div className="impact-grid">
-              <Metric number={voiceConsultations} label="consultations you recorded" />
-              <Metric number={patients.length} label="demo patients" />
-              <Metric number={patients.filter((p) => records.some((r) => r.patientId === p.id)).length} label="patients with records" />
+              <Metric number={records.filter((r) => patients.find((p) => p.id === r.patientId)?.abha).length} label="records linked to ABHA" />
+              <Metric number={patients.filter((p) => p.registeredByVoice).length} label="patients registered by voice" />
+              <Metric number={patients.filter((p) => records.filter((r) => r.patientId === p.id).length > 1).length} label="patients with repeat records" />
               <Metric number={allQuestions} label="patient questions answered" />
             </div>
-            <div className="impact-panels">
-              <div className="panel chart-panel">
-                <span className="eyebrow">RECORDS BY TYPE</span>
-                <h3>Records on this device</h3>
-                <div className="bar-chart">
-                  {[
-                    ['Consultations', records.filter((r) => r.type === 'Consultation').length, '#2b766b'],
-                    ['Lab reports', records.filter((r) => r.type === 'Lab report').length, '#bd8455'],
-                  ].map(([label, n, color]) => (
-                    <div className="bar-row" key={label}>
-                      <span>{label}</span>
-                      <div>
-                        <i style={{ width: `${Math.max(8, (n / Math.max(1, records.length)) * 100)}%`, background: color }} />
-                      </div>
-                      <b>{n}</b>
+            {hotspotList.length > 0 && (
+              <div className="hotspot-alerts">
+                {hotspotList.map((h) => (
+                  <div className="hotspot" key={h.district + h.condition}>
+                    <span className="hotspot-dot" />
+                    <div>
+                      <b>
+                        {h.condition} in {h.district}: {h.now} cases this week
+                      </b>
+                      <small>
+                        {h.ratio.toFixed(1)}× the usual {h.before} a week. Possible outbreak: alert the district surveillance officer.
+                      </small>
                     </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="panel district-panel">
+              <span className="eyebrow">CASES PER WEEK, LAST 4 WEEKS</span>
+              <h3>By district and condition</h3>
+              <div className="district-table" role="table">
+                <div className="district-row head" role="row">
+                  <span>District</span>
+                  {CONDITIONS.map((c) => (
+                    <span key={c}>{c}</span>
                   ))}
                 </div>
-                <p>Count reflects records held in this browser’s local demo storage.</p>
+                {DISTRICTS.map((d) => (
+                  <div className="district-row" role="row" key={d}>
+                    <b>{d}</b>
+                    {CONDITIONS.map((c) => {
+                      const weeks = weekly[d][c];
+                      const top = Math.max(...weeks);
+                      const hot = hotspotList.some((h) => h.district === d && h.condition === c);
+                      return (
+                        <span key={c} className={`spark-cell ${hot ? 'hot' : ''}`} title={`${weeks.join(', ')} cases`}>
+                          <span className="spark-bars">
+                            {weeks.map((n, i) => (
+                              <i key={i} style={{ height: `${Math.max(8, (n / top) * 100)}%` }} />
+                            ))}
+                          </span>
+                          {weeks[3]}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
-              <div className="panel time-panel">
-                <span className="eyebrow">ESTIMATED TIME SAVED</span>
-                <div className="time-value">
-                  {voiceConsultations * 4}
-                  <small> min</small>
-                </div>
-                <h3>Prototype estimate</h3>
-                <p>Assumption: 4 minutes saved per voice-structured consultation. This is not measured clinical impact.</p>
-                <div className="assumption">
-                  Calculation: {voiceConsultations} recorded consultation{voiceConsultations === 1 ? '' : 's'} × 4 minutes
-                </div>
-              </div>
+              <p>A hotspot is flagged when this week has at least 15 cases and twice the average of the three weeks before.</p>
             </div>
             <div className="panel flow-panel">
-              <span className="eyebrow">THE SWASTHVOICE FLOW</span>
-              <h3>Three clear steps</h3>
+              <span className="eyebrow">WHY VOICE FIXES ABHA ADOPTION</span>
+              <h3>Four steps, all spoken</h3>
               <div className="flow">
                 <div>
                   <span className="flow-n">01</span>
                   <span className="flow-icon">◖</span>
-                  <b>Speak</b>
-                  <p>Doctor speaks naturally in a selected language.</p>
+                  <b>Register</b>
+                  <p>Patients say their name, age and town. No forms, in any of 11 languages.</p>
                 </div>
                 <i>→</i>
                 <div>
                   <span className="flow-n">02</span>
                   <span className="flow-icon">✎</span>
-                  <b>Review</b>
-                  <p>The app fills in a draft. The doctor checks it before saving.</p>
+                  <b>Record</b>
+                  <p>Doctors, pharmacies and labs speak instead of typing into portals. Every visit lands on the ABHA.</p>
                 </div>
                 <i>→</i>
                 <div>
                   <span className="flow-n">03</span>
                   <span className="flow-icon">⌕</span>
-                  <b>Retrieve</b>
-                  <p>Patient asks a question and gets a record-based answer.</p>
+                  <b>Ask</b>
+                  <p>Patients ask out loud instead of carrying PDFs, so they keep coming back.</p>
+                </div>
+                <i>→</i>
+                <div>
+                  <span className="flow-n">04</span>
+                  <span className="flow-icon">◎</span>
+                  <b>Detect</b>
+                  <p>Repeat, verified records give the health system early outbreak signals and better policy data.</p>
                 </div>
               </div>
             </div>
             <div className="small-note">
-              Architecture: voice runs on Sarvam when a key is set, otherwise on your browser’s speech service. Filling in the draft, answering
-              questions and storing records all happen on this device.
+              Prototype: ABHA numbers are samples and nothing is sent to ABDM. A real deployment would link records through the ABDM Health
+              Information Provider APIs with patient consent.
             </div>
           </section>
         )}

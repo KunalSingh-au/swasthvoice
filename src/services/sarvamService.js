@@ -29,6 +29,11 @@ export async function synthesizeWithSarvam(text, language) {
   return `data:audio/wav;base64,${audio}`;
 }
 
+/** Sarvam-105B: spoken self-registration into a patient profile. */
+export function registerWithSarvam(transcript) {
+  return post('/api/ai/register', json({ transcript }), 'profile', 50000);
+}
+
 /** Sarvam-105B fills in the consultation draft. */
 export async function structureWithSarvam(transcript) {
   const draft = await post('/api/ai/structure', json({ transcript }), 'draft', 50000);

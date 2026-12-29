@@ -2,6 +2,9 @@ const day = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10
 export const seedPatients = [
   {
     id: 'SV-2048',
+    abha: '91-4021-7733-5108',
+    abhaAddress: 'ramesh.kumar@sbx',
+    district: 'Patna',
     name: 'Ramesh Kumar',
     age: 54,
     sex: 'Male',
@@ -10,6 +13,9 @@ export const seedPatients = [
   },
   {
     id: 'SV-2051',
+    abha: '91-6630-2219-8841',
+    abhaAddress: 'ananya.rao@sbx',
+    district: 'Bengaluru Urban',
     name: 'Ananya Rao',
     age: 29,
     sex: 'Female',
@@ -18,6 +24,9 @@ export const seedPatients = [
   },
   {
     id: 'SV-2072',
+    abha: '91-1187-5402-3396',
+    abhaAddress: 'meera.sharma@sbx',
+    district: 'Jaipur',
     name: 'Meera Sharma',
     age: 67,
     sex: 'Female',
@@ -26,6 +35,9 @@ export const seedPatients = [
   },
   {
     id: 'SV-2090',
+    abha: '91-7754-0918-2263',
+    abhaAddress: 'suresh.patel@sbx',
+    district: 'Ahmedabad',
     name: 'Suresh Patel',
     age: 42,
     sex: 'Male',

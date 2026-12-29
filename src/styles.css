@@ -1636,7 +1636,7 @@ p {
 }
 .flow {
   display: grid;
-  grid-template-columns: 1fr 30px 1fr 30px 1fr;
+  grid-template-columns: 1fr 24px 1fr 24px 1fr 24px 1fr;
   align-items: center;
   text-align: center;
 }
@@ -2615,4 +2615,135 @@ p {
 }
 .products-panel {
   margin-bottom: 12px;
+}
+
+/* ABHA: voice registration, record type, public health */
+.patient-form > .voice-register {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--soft);
+  border: 1px solid #dbe8df;
+  border-radius: 8px;
+  padding: 12px;
+}
+.voice-register > b {
+  font-size: 14px;
+}
+.voice-register-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.mic.small {
+  width: 58px;
+  height: 58px;
+  border-width: 5px;
+  flex: none;
+}
+.mic.small:disabled {
+  opacity: 0.45;
+}
+.voice-register textarea {
+  flex: 1;
+  min-height: 58px;
+  border: 1px solid #e1e5dc;
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+  font-size: 13.5px;
+  resize: vertical;
+  background: #fff;
+}
+.abha-address {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+.record-type {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #72837a;
+  margin: 4px 0 14px;
+}
+.hotspot-alerts {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0;
+}
+.hotspot {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: #fbf0ea;
+  border: 1px solid #efd3c4;
+  border-radius: 8px;
+  padding: 12px 14px;
+}
+.hotspot b {
+  display: block;
+  color: #8c3d24;
+}
+.hotspot small {
+  color: #7a5a4c;
+}
+.hotspot-dot {
+  width: 10px;
+  height: 10px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: #c4552f;
+  flex: none;
+  box-shadow: 0 0 0 4px #f4d9cc;
+}
+.district-panel {
+  margin-bottom: 18px;
+}
+.district-table {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  overflow-x: auto;
+}
+.district-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.4fr) repeat(4, minmax(80px, 1fr));
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+}
+.district-row.head {
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.spark-cell {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  font-weight: 600;
+}
+.spark-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 26px;
+}
+.spark-bars i {
+  width: 6px;
+  background: #9cc3b4;
+  border-radius: 2px 2px 0 0;
+}
+.spark-cell.hot {
+  color: #b2482a;
+}
+.spark-cell.hot .spark-bars i:last-child {
+  background: #c4552f;
 }

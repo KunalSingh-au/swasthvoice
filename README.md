@@ -6,7 +6,7 @@ SwasthVoice is a voice-first record assistant for small clinics in India. A doct
 
 Built for the **Sarvam Year-End Hackathon 2026**.
 
-- **Live demo:** _add your Render link here_
+- **Live demo:** https://swasthvoice.onrender.com (free hosting: the first load can take ~50 s to wake up)
 - **Demo video:** [demo/swasthvoice-demo.mp4](demo/swasthvoice-demo.mp4)
 
 > Prototype with fictional patients. It is not a medical device, is not clinically validated and does not connect to ABHA/ABDM. A clinician checks every record before it is saved.

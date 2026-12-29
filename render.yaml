@@ -1,0 +1,19 @@
+# One-click hosting on Render (free plan). In Render: New > Blueprint > pick this repo,
+# then paste your Sarvam key when it asks for SARVAM_API_KEY.
+services:
+  - type: web
+    name: swasthvoice
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/voice/status
+    envVars:
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY
+        value: '1'
+      - key: DAILY_SARVAM_LIMIT
+        value: '3000'

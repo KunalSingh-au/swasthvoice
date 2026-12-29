@@ -375,6 +375,20 @@ const INTENTS = [
 /** The reply language follows the script of the question, then the chosen setting. */
 export const questionLanguage = (question, lang) => (/[\u0900-\u097f]/.test(question) ? 'hi-IN' : /[\u0c80-\u0cff]/.test(question) ? 'kn-IN' : lang);
 
+/** Which kind of question this is, or 'help' when the built-in phrases do not recognise it. */
+export function intentOf(question, records = []) {
+  const asked = normalise(question).toLowerCase();
+  const named = records.some((r) => medicinesOf(r).some((m) => asked.includes(m.name.toLowerCase())));
+  return INTENTS.find(([, pattern]) => pattern.test(question))?.[0] || (named ? 'medicines' : 'help');
+}
+
+/** A short take-home summary of one record, in the patient's language. */
+export function patientSummary(record, lang = 'en-IN') {
+  const parts = [answerPatientQuestion('what medicines', [record], lang), answerPatientQuestion('what did the doctor advise', [record], lang)];
+  if (!isMissing(record.diagnosis)) parts.unshift(answerPatientQuestion('diagnosis', [record], lang));
+  return parts.filter((part) => part !== REPLIES[lang]?.noMedicines && part !== REPLIES[lang]?.noAdvice).join(' ');
+}
+
 export function answerPatientQuestion(question, records, lang = 'en-IN') {
   const say = REPLIES[lang] || REPLIES['en-IN'];
   const text = (value) => sentence(localise(value, lang));
@@ -385,7 +399,7 @@ export function answerPatientQuestion(question, records, lang = 'en-IN') {
   const prescription = sorted.find((r) => medicinesOf(r).some(named)) || sorted.find((r) => medicinesOf(r).length);
   const meds = prescription ? medicinesOf(prescription) : [];
   const chosen = meds.some(named) ? meds.filter(named) : meds;
-  const intent = INTENTS.find(([, pattern]) => pattern.test(question))?.[0] || (meds.some(named) ? 'medicines' : 'help');
+  const intent = intentOf(question, records);
   const plain = (value) => (lang === 'en-IN' ? text(value).toLowerCase() : text(value));
   const list = chosen
     .map((m) =>

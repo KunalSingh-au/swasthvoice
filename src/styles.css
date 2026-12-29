@@ -2448,3 +2448,171 @@ p {
 .prior-records time {
   white-space: nowrap;
 }
+.steps {
+  display: flex;
+  gap: 8px;
+  list-style: none;
+  margin: 0 0 18px;
+  padding: 0;
+  flex-wrap: wrap;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #8a968f;
+  background: #f4f6f1;
+  border-radius: 99px;
+  padding: 6px 12px 6px 6px;
+}
+.steps li span {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #e3e8e0;
+  font-weight: 700;
+  font-size: 12px;
+}
+.steps li.current {
+  color: #1c6255;
+  background: #dce8df;
+  font-weight: 600;
+}
+.steps li.current span {
+  background: #246e61;
+  color: #fff;
+}
+.steps li.done span {
+  background: #8fb9a8;
+  color: #fff;
+}
+.primary:disabled {
+  opacity: 0.65;
+  cursor: progress;
+  transform: none;
+}
+.big-mic {
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  border: 8px solid #e5f0e8;
+  background: #286e61;
+  color: #fff;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 10px;
+  box-shadow: 0 6px 16px #2e75602e;
+  transition: 0.2s;
+}
+.big-mic svg {
+  width: 34px;
+  height: 34px;
+}
+.big-mic:hover {
+  transform: scale(1.04);
+}
+.big-mic.live {
+  background: #bc654b;
+  border-color: #f7e8de;
+  animation: pulse 1.3s infinite;
+}
+.big-mic:disabled {
+  opacity: 0.6;
+}
+.big-mic-label {
+  display: block;
+  color: #6f7d75;
+  font-size: 13.5px;
+  margin-bottom: 18px;
+}
+.bubble.typing {
+  display: flex;
+  gap: 5px;
+  padding: 14px 16px;
+}
+.bubble.typing i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8fb19f;
+  animation: bar 0.6s ease-in-out infinite alternate;
+}
+.bubble.typing i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+.bubble.typing i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+.patient-summary {
+  background: #eef4ee;
+  border: 1px solid #dce8df;
+  border-radius: 10px;
+  padding: 14px;
+  margin: 0 0 16px;
+  display: grid;
+  gap: 10px;
+}
+.patient-summary b {
+  display: block;
+  font:
+    700 15px Manrope,
+    sans-serif;
+}
+.patient-summary small {
+  color: #6f7d75;
+  font-size: 12.5px;
+}
+.summary-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.summary-actions select {
+  border: 1px solid #d6e1d8;
+  border-radius: 6px;
+  padding: 9px;
+  background: #fff;
+  flex: 1;
+  min-width: 0;
+}
+.summary-actions .primary {
+  white-space: nowrap;
+}
+.summary-text p {
+  background: #fff;
+  border-radius: 8px;
+  padding: 12px;
+  font-size: 15px;
+  line-height: 1.7;
+  margin: 0 0 6px;
+}
+.summary-text div {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.products-panel ul {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+  display: grid;
+  gap: 8px;
+}
+.products-panel li {
+  display: flex;
+  gap: 12px;
+  font-size: 13.5px;
+}
+.products-panel li b {
+  min-width: 170px;
+  color: #1c6255;
+}
+.products-panel li span {
+  color: #6f7d75;
+}
+.products-panel {
+  margin-bottom: 12px;
+}

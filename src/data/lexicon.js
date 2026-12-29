@@ -123,3 +123,20 @@ export const TEST_LINE = {
   'hi-IN': 'नमस्ते। आपके स्वास्थ्य रिकॉर्ड तैयार हैं। आप क्या जानना चाहते हैं?',
   'kn-IN': 'ನಮಸ್ಕಾರ. ನಿಮ್ಮ ಆರೋಗ್ಯ ದಾಖಲೆಗಳು ಸಿದ್ಧವಾಗಿವೆ. ನೀವು ಏನು ತಿಳಿಯಲು ಬಯಸುತ್ತೀರಿ?',
 };
+
+// [code, name in its own script, English name]. The first three have built-in phrases and work
+// without Sarvam; the rest use Sarvam Translate and Sarvam voices.
+export const LANGUAGES = [
+  ['en-IN', 'English', 'English'],
+  ['hi-IN', 'हिन्दी', 'Hindi'],
+  ['kn-IN', 'ಕನ್ನಡ', 'Kannada'],
+  ['ta-IN', 'தமிழ்', 'Tamil'],
+  ['te-IN', 'తెలుగు', 'Telugu'],
+  ['bn-IN', 'বাংলা', 'Bengali'],
+  ['mr-IN', 'मराठी', 'Marathi'],
+  ['gu-IN', 'ગુજરાતી', 'Gujarati'],
+  ['ml-IN', 'മലയാളം', 'Malayalam'],
+  ['pa-IN', 'ਪੰਜਾਬੀ', 'Punjabi'],
+  ['od-IN', 'ଓଡ଼ିଆ', 'Odia'],
+];
+export const BUILT_IN = ['en-IN', 'hi-IN', 'kn-IN'];

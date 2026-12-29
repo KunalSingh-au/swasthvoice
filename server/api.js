@@ -9,8 +9,21 @@ try {
 }
 
 const SARVAM = 'https://api.sarvam.ai';
-const LANGUAGES = ['en-IN', 'hi-IN', 'kn-IN'];
-const SPEAKERS = { 'en-IN': 'ritu_en_medical', 'hi-IN': 'ritu_hi_medical', 'kn-IN': 'chaitra_kn_conversation' };
+// Every language Bulbul can speak. Saaras and Sarvam Translate cover all of them too.
+const SPEAKERS = {
+  'en-IN': 'ritu_en_medical',
+  'hi-IN': 'ritu_hi_medical',
+  'kn-IN': 'chaitra_kn_conversation',
+  'ta-IN': 'nila_ta_customer',
+  'te-IN': 'kavitha_te_conversation',
+  'bn-IN': 'roopa_bn_conversational',
+  'mr-IN': 'ishita_mr_conversational',
+  'gu-IN': 'pooja_gu_conversational',
+  'ml-IN': 'anagha_ml_companion',
+  'pa-IN': 'anand_pa_conversation',
+  'od-IN': 'ipsita_or_customer',
+};
+const LANGUAGES = Object.keys(SPEAKERS);
 const KEYTERMS = [
   'paracetamol',
   'cetirizine',
@@ -25,6 +38,44 @@ const KEYTERMS = [
 ];
 const key = () => process.env.SARVAM_API_KEY?.trim();
 const language = (value) => (LANGUAGES.includes(value) ? value : 'en-IN');
+const MISSING = 'Not identified';
+const text = (value, max = 300) => (typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : MISSING);
+
+// Structured output for Sarvam-105B. Every field is required so the draft always has the same shape.
+const field = (description) => ({ type: 'string', description });
+const DRAFT_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['symptoms', 'duration', 'diagnosis', 'medicines', 'advice', 'followUp'],
+  properties: {
+    symptoms: field('Symptoms the patient has, comma separated, in English. Leave out symptoms the doctor says are absent.'),
+    duration: field('How long the symptoms have lasted, e.g. "3 days".'),
+    diagnosis: field('The diagnosis the doctor states, in English.'),
+    medicines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['name', 'dosage', 'frequency', 'duration'],
+        properties: {
+          name: field('Medicine name in English, e.g. "Paracetamol".'),
+          dosage: field('Strength, e.g. "650 mg".'),
+          frequency: field('How often, e.g. "Twice daily".'),
+          duration: field('For how long, e.g. "3 days".'),
+        },
+      },
+    },
+    advice: field('Advice for the patient other than medicines, in English.'),
+    followUp: field('When to come back, e.g. "In 5 days" or "If symptoms persist".'),
+  },
+};
+const STRUCTURE_PROMPT = `You fill in a clinic consultation form from a doctor's dictated notes. The notes may be in any Indian language, mixed with English, and may have no punctuation.
+Rules:
+- Use only what the doctor said. Never add a symptom, diagnosis, medicine, dose or instruction that was not said.
+- If something was not said, write exactly "${MISSING}".
+- Medicines the doctor says to stop, or the patient is allergic to, are not prescriptions: leave them out.
+- Give each medicine only the details said for that medicine. Do not copy a dose or duration from another medicine.
+- Write every value in short, plain English.`;
 
 function explain(status, data) {
   if (status === 401 || status === 403) return 'The Sarvam API key was rejected.';
@@ -33,19 +84,24 @@ function explain(status, data) {
   return data?.error?.message || data?.message || `Sarvam request failed (${status}).`;
 }
 
-async function callSarvam(path, options, res, pick) {
+async function callSarvam(path, options, res, pick, timeout = 30000) {
+  let data;
   try {
     const upstream = await fetch(SARVAM + path, {
       ...options,
       method: 'POST',
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(timeout),
       headers: { ...options.headers, 'api-subscription-key': key() },
     });
-    const data = await upstream.json().catch(() => ({}));
+    data = await upstream.json().catch(() => ({}));
     if (!upstream.ok) return res.status(502).json({ error: explain(upstream.status, data) });
+  } catch (error) {
+    return res.status(502).json({ error: error.name === 'TimeoutError' ? 'Sarvam took too long to respond.' : 'Could not reach Sarvam.' });
+  }
+  try {
     res.json(pick(data));
   } catch (error) {
-    res.status(502).json({ error: error.name === 'TimeoutError' ? 'Sarvam took too long to respond.' : 'Could not reach Sarvam.' });
+    res.status(502).json({ error: error.message });
   }
 }
 
@@ -71,7 +127,7 @@ export function createApi() {
   api.use(
     '/api/voice',
     (_req, res, next) => (key() ? next() : res.status(503).json({ error: 'Sarvam is not configured.' })),
-    rateLimit({ perMinute: 40 }),
+    rateLimit({ perMinute: 60 }),
   );
 
   api.post('/api/voice/transcribe', upload.single('file'), (req, res) => {
@@ -104,6 +160,90 @@ export function createApi() {
       },
       res,
       (data) => ({ audio: data.audios?.[0] || '' }),
+    );
+  });
+
+  // Sarvam-105B turns free dictation, in any language, into the draft form.
+  api.post('/api/ai/structure', express.json({ limit: '50kb' }), (req, res) => {
+    const transcript = req.body?.transcript;
+    if (!transcript || typeof transcript !== 'string') return res.status(400).json({ error: 'Transcript is required.' });
+    return callSarvam(
+      '/v1/chat/completions',
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'sarvam-105b',
+          reasoning_effort: 'low',
+          temperature: 0.1,
+          max_tokens: 2048,
+          response_format: { type: 'json_schema', json_schema: { name: 'consultation', strict: true, schema: DRAFT_SCHEMA } },
+          messages: [
+            { role: 'system', content: STRUCTURE_PROMPT },
+            { role: 'user', content: transcript.slice(0, 6000) },
+          ],
+        }),
+      },
+      res,
+      (data) => {
+        let draft;
+        try {
+          draft = JSON.parse(data.choices?.[0]?.message?.content || '');
+        } catch {
+          throw new Error('Sarvam-105B did not return a readable draft.');
+        }
+        const medicines = (Array.isArray(draft.medicines) ? draft.medicines : [])
+          .slice(0, 12)
+          .map((m) => ({ name: text(m?.name, 80), dosage: text(m?.dosage, 60), frequency: text(m?.frequency, 80), duration: text(m?.duration, 60) }))
+          .filter((m) => m.name !== MISSING);
+        const symptoms = text(draft.symptoms);
+        return {
+          draft: {
+            complaint: symptoms,
+            symptoms,
+            duration: text(draft.duration),
+            diagnosis: text(draft.diagnosis),
+            medicines,
+            advice: text(draft.advice, 500),
+            followUp: text(draft.followUp),
+          },
+        };
+      },
+      45000,
+    );
+  });
+
+  // Sarvam Translate: questions and answers in languages the app has no built-in phrases for.
+  api.post('/api/translate', express.json({ limit: '50kb' }), (req, res) => {
+    const { input, source = 'auto', target } = req.body || {};
+    if (!input || typeof input !== 'string' || !LANGUAGES.includes(target))
+      return res.status(400).json({ error: 'Text and a target language are required.' });
+    return callSarvam(
+      '/translate',
+      {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input: input.slice(0, 2000),
+          source_language_code: source === 'auto' ? 'auto' : language(source),
+          target_language_code: target,
+          model: 'sarvam-translate:v1',
+          mode: 'formal',
+          numerals_format: 'international',
+        }),
+      },
+      res,
+      (data) => ({ text: data.translated_text || '' }),
+    );
+  });
+
+  // Text language identification: answer in the language the patient typed in.
+  api.post('/api/detect', express.json({ limit: '10kb' }), (req, res) => {
+    const input = req.body?.input;
+    if (!input || typeof input !== 'string') return res.status(400).json({ error: 'Text is required.' });
+    return callSarvam(
+      '/text-lid',
+      { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ input: input.slice(0, 1000) }) },
+      res,
+      (data) => ({ language: data.language_code || '' }),
     );
   });
 

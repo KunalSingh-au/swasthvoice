@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { seedPatients, seedRecords } from '../data/demoData';
-import { EXAMPLES, SUGGESTIONS, TEST_LINE } from '../data/lexicon';
-import { answerPatientQuestion, isMissing, localDate, medicinesOf, MISSING, questionLanguage, structureTranscript } from '../utils/clinical';
+import { BUILT_IN, EXAMPLES, LANGUAGES, SUGGESTIONS, TEST_LINE } from '../data/lexicon';
+import { isMissing, localDate, medicinesOf, MISSING } from '../utils/clinical';
+import { answerQuestion, organizeConsultation, summarize, translateInterface } from '../services/assistantService';
 import { getVoiceStatus } from '../services/sarvamService';
 import { speak, stopAllSpeech } from '../services/voiceService';
 import { useVoiceInput } from '../hooks/useVoiceInput';
 
-const LANGUAGES = [
-  ['en-IN', 'English (India)'],
-  ['hi-IN', 'हिन्दी · Hindi'],
-  ['kn-IN', 'ಕನ್ನಡ · Kannada'],
+const SARVAM_PRODUCTS = [
+  ['Saaras v4', 'Speech to text: hears the doctor and the patient'],
+  ['Bulbul v4 Flash', 'Text to speech: reads answers aloud in 11 languages'],
+  ['Sarvam-105B', 'Fills in the consultation form from free dictation'],
+  ['Sarvam Translate', 'Answers and summaries in the patient’s language'],
+  ['Language identification', 'Answers in the language the patient typed'],
 ];
 const fields = [
   ['complaint', 'Chief complaint'],
@@ -119,7 +122,11 @@ function App() {
   const [patientId, setPatientId] = useState(patients[0].id);
   const [transcript, setTranscript] = useState('');
   const [draft, setDraft] = useState(null);
-  const [sarvamConfigured, setSarvamConfigured] = useState(false);
+  const [organizing, setOrganizing] = useState(false);
+  const [answering, setAnswering] = useState(false);
+  const [summary, setSummary] = useState(null); // { recordId, text, lang } | { recordId, loading }
+  const [uiText, setUiText] = useState({}); // interface text translated by Sarvam, per language
+  const [sarvamConfigured, setSarvamConfigured] = useState(null); // null until the server answers
   const [sarvamInputFailed, setSarvamInputFailed] = useState(false);
   const [speakingText, setSpeakingText] = useState('');
   const [question, setQuestion] = useState('');
@@ -152,7 +159,12 @@ function App() {
     .filter((m) => m.role === 'user').length;
   const voiceConsultations = records.filter((r) => r.source === VOICE_SOURCE).length;
   const provider = sarvamConfigured && !sarvamInputFailed;
-  const text = ASSISTANT_TEXT[lang];
+  const builtIn = BUILT_IN.includes(lang);
+  const translated = uiText[lang];
+  const text = builtIn ? ASSISTANT_TEXT[lang] : { ...ASSISTANT_TEXT['en-IN'], ...translated };
+  const suggestions = builtIn ? SUGGESTIONS[lang] : translated ? [translated.s0, translated.s1, translated.s2, translated.s3] : SUGGESTIONS['en-IN'];
+  const testLine = builtIn ? TEST_LINE[lang] : translated?.test || TEST_LINE['en-IN'];
+  const languageName = LANGUAGES.find(([code]) => code === lang)?.[2];
 
   const voice = useVoiceInput({
     language: lang,
@@ -180,6 +192,22 @@ function App() {
   useEffect(() => {
     getVoiceStatus().then((s) => setSarvamConfigured(Boolean(s.sarvamConfigured)));
   }, []);
+  // Without Sarvam only the built-in languages work.
+  useEffect(() => {
+    if (sarvamConfigured === false && !builtIn) setLang('en-IN');
+  }, [sarvamConfigured]);
+  useEffect(() => {
+    if (builtIn || !sarvamConfigured || uiText[lang]) return undefined;
+    let current = true;
+    const english = ASSISTANT_TEXT['en-IN'];
+    const [s0, s1, s2, s3] = SUGGESTIONS['en-IN'];
+    translateInterface({ ...english, s0, s1, s2, s3, test: TEST_LINE['en-IN'], example: EXAMPLES['en-IN'] }, lang)
+      .then((result) => current && setUiText((prev) => ({ ...prev, [lang]: result })))
+      .catch((error) => current && setNotice(`Could not translate the screen into ${languageName}: ${error.message}`));
+    return () => {
+      current = false;
+    };
+  }, [lang, sarvamConfigured]);
   // Anything being heard or spoken belongs to the page, patient and language it started with.
   useEffect(() => {
     voice.cancel();
@@ -204,18 +232,25 @@ function App() {
 
   const loadExample = () => {
     voice.cancel();
-    setTranscript(EXAMPLES[lang]);
+    setTranscript(EXAMPLES[lang] || translated?.example || EXAMPLES['en-IN']);
     setStatus('Example text loaded. This was not recorded from the microphone.');
   };
   const generateDraft = () => {
+    if (organizing) return;
     if (!transcript.trim()) {
       setStatus('Add or speak a consultation first.');
       return;
     }
     voice.cancel();
     setStatus('');
+    setOrganizing(true);
     // The draft stays with this patient even if another one is selected later.
-    setDraft({ ...structureTranscript(transcript), patientId });
+    const forPatient = patientId;
+    organizeConsultation(transcript, sarvamConfigured).then(({ draft: filled, by, warning }) => {
+      setOrganizing(false);
+      setDraft({ ...filled, patientId: forPatient, filledBy: by });
+      if (warning) setNotice(warning);
+    });
   };
   const updateDraft = (key, value) => setDraft((prev) => ({ ...prev, [key]: value }));
   const updateMedicine = (index, key, value) =>
@@ -245,18 +280,35 @@ function App() {
     setStatus(`Saved to ${nameOf(entry.patientId)}’s records.`);
     setPage('records');
   };
-  const ask = (value = question) => {
+  const ask = async (value = question) => {
     const asked = value.trim();
-    if (!asked) return;
+    if (!asked || answering) return;
     voice.cancel();
-    const answerLang = questionLanguage(asked, lang);
-    const answer = answerPatientQuestion(asked, patientRecords, answerLang);
-    setChats((prev) => ({
-      ...prev,
-      [patientId]: [...(prev[patientId] || []), { role: 'user', text: asked }, { role: 'assistant', text: answer, lang: answerLang }],
-    }));
+    const forPatient = patientId;
+    const add = (message) => setChats((prev) => ({ ...prev, [forPatient]: [...(prev[forPatient] || []), message] }));
+    add({ role: 'user', text: asked });
     setQuestion('');
-    speakAnswer(answer, answerLang);
+    setAnswering(true);
+    try {
+      const answer = await answerQuestion(asked, patientRecords, lang, sarvamConfigured);
+      add({ role: 'assistant', ...answer });
+      speakAnswer(answer.text, answer.lang);
+    } catch (error) {
+      add({ role: 'assistant', text: `Sorry, I could not answer that: ${error.message}`, lang: 'en-IN' });
+    } finally {
+      setAnswering(false);
+    }
+  };
+  const showSummary = async (record) => {
+    setSummary({ recordId: record.id, loading: true });
+    try {
+      const result = await summarize(record, lang, sarvamConfigured);
+      setSummary({ recordId: record.id, ...result });
+      speakAnswer(result.text, result.lang);
+    } catch (error) {
+      setSummary(null);
+      setStatus(`Could not make the summary: ${error.message}`);
+    }
   };
   const speakAnswer = async (value, language = lang) => {
     setSpeakingText(value);
@@ -319,9 +371,10 @@ function App() {
   );
   const languageSelect = (
     <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Select language">
-      {LANGUAGES.map(([code, name]) => (
-        <option key={code} value={code}>
-          {name}
+      {LANGUAGES.map(([code, native, english]) => (
+        <option key={code} value={code} disabled={!sarvamConfigured && !BUILT_IN.includes(code)}>
+          {code === 'en-IN' ? 'English' : `${native} · ${english}`}
+          {!sarvamConfigured && !BUILT_IN.includes(code) ? ' (needs Sarvam key)' : ''}
         </option>
       ))}
     </select>
@@ -493,7 +546,9 @@ function App() {
                 <span className="eyebrow">YOUR WORKSPACE</span>
                 <h2>Where would you like to begin?</h2>
               </div>
-              <span className="muted">A simpler path through care</span>
+              <span className="muted">
+                {sarvamConfigured ? `Works in ${LANGUAGES.length} Indian languages with Sarvam AI` : 'English · हिन्दी · ಕನ್ನಡ'}
+              </span>
             </div>
             <div className="workflow-cards">
               <Workflow
@@ -652,6 +707,14 @@ function App() {
                 <div className="disclaimer">Fictional data for demonstration. Not an active patient record.</div>
               </div>
               <div className="panel consult-panel">
+                <ol className="steps" aria-label="Progress">
+                  {['Speak or type the visit', 'Check the filled-in form', 'Save to the record'].map((label, i) => (
+                    <li key={label} className={i < (draft ? 1 : 0) ? 'done' : i === (draft ? 1 : 0) ? 'current' : ''}>
+                      <span>{i < (draft ? 1 : 0) ? '✓' : i + 1}</span>
+                      {label}
+                    </li>
+                  ))}
+                </ol>
                 <div className="consult-heading">
                   <div>
                     <span className="eyebrow">NEW CONSULTATION</span>
@@ -717,8 +780,8 @@ function App() {
                 </div>
                 <div className="actions-row">
                   <span>{transcript.length} characters</span>
-                  <button className="primary" onClick={generateDraft}>
-                    Organize clinical draft <span>→</span>
+                  <button className="primary" onClick={generateDraft} disabled={organizing || listening}>
+                    {organizing ? (sarvamConfigured ? 'Sarvam-105B is reading…' : 'Filling in…') : 'Fill in the form'} <span>→</span>
                   </button>
                 </div>
               </div>
@@ -727,7 +790,7 @@ function App() {
               <div className="panel draft-panel" ref={draftPanel}>
                 <div className="draft-header">
                   <div>
-                    <span className="draft-tag">✳ DRAFT · REQUIRES CLINICIAN REVIEW</span>
+                    <span className="draft-tag">✳ DRAFT · FILLED IN BY {draft.filledBy?.toUpperCase()} · CHECK BEFORE SAVING</span>
                     <h2>Review the consultation</h2>
                     <p>Filled in from the transcript. Anything highlighted was not heard clearly enough to fill in.</p>
                   </div>
@@ -812,14 +875,26 @@ function App() {
                 <div className="conversation" aria-live="polite" ref={conversation}>
                   {messages.length === 0 ? (
                     <div className="empty-conversation">
-                      <div className="assistant-symbol">
+                      <button
+                        className={`big-mic ${listening ? 'live' : ''}`}
+                        onClick={listening ? voice.stop : startListening}
+                        disabled={voice.busy || answering}
+                        aria-label={listening ? 'Stop listening' : 'Ask by voice'}
+                      >
                         <Icon name="voice" />
-                      </div>
-                      <span className="eyebrow">READY WHEN YOU ARE</span>
+                      </button>
+                      <small className="big-mic-label">
+                        {listening
+                          ? 'Listening… tap to stop'
+                          : voice.phase === 'transcribing'
+                            ? 'Writing down what you said…'
+                            : `Tap and ask in ${languageName}${sarvamConfigured ? ' or any Indian language' : ''}`}
+                      </small>
+
                       <h2>{text.title}</h2>
                       <p>{text.hint}</p>
                       <div className="suggestions">
-                        {SUGGESTIONS[lang].map((q) => (
+                        {suggestions.map((q) => (
                           <button key={q} onClick={() => ask(q)}>
                             {q}
                             <span>↗</span>
@@ -832,7 +907,9 @@ function App() {
                       <div key={i} className={`message ${m.role}`}>
                         <div className="message-avatar">{m.role === 'assistant' ? '✳' : patient.name.slice(0, 1)}</div>
                         <div className="bubble">
-                          <small>{m.role === 'assistant' ? 'SWASTHVOICE · FROM SAVED RECORDS' : 'YOU'}</small>
+                          <small>
+                            {m.role === 'assistant' ? `SWASTHVOICE · FROM SAVED RECORDS${m.translated ? ' · SARVAM TRANSLATE' : ''}` : 'YOU'}
+                          </small>
                           <p>{m.text}</p>
                           {m.role === 'assistant' && (
                             <button
@@ -845,6 +922,16 @@ function App() {
                         </div>
                       </div>
                     ))
+                  )}
+                  {answering && (
+                    <div className="message assistant pending">
+                      <div className="message-avatar">✳</div>
+                      <div className="bubble typing" aria-label="Finding the answer">
+                        <i />
+                        <i />
+                        <i />
+                      </div>
+                    </div>
                   )}
                 </div>
                 <div className="ask-controls">
@@ -899,7 +986,7 @@ function App() {
                   <b>{provider ? 'Sarvam voice mode' : 'Browser voice mode'}</b>
                   <small>{provider ? 'Saaras v4 · Bulbul v4 Flash' : 'Available where your browser supports speech'}</small>
                 </div>
-                <button className="secondary full" onClick={() => speakAnswer(TEST_LINE[lang])}>
+                <button className="secondary full" onClick={() => speakAnswer(testLine, builtIn || translated ? lang : 'en-IN')}>
                   Test spoken output
                 </button>
                 <button className="secondary full" onClick={stopSpeaking}>
@@ -995,6 +1082,44 @@ function App() {
                         ))}
                       </div>
                     )}
+                    <div className="patient-summary">
+                      <div>
+                        <b>Explain it to the patient</b>
+                        <small>
+                          A short summary in {languageName}
+                          {sarvamConfigured ? '' : ' (more languages with a Sarvam key)'}, read aloud.
+                        </small>
+                      </div>
+                      <div className="summary-actions">
+                        {languageSelect}
+                        <button className="primary" onClick={() => showSummary(selectedRecord)} disabled={summary?.loading}>
+                          {summary?.loading && summary.recordId === selectedRecord.id ? 'Preparing…' : '▶ Patient summary'}
+                        </button>
+                      </div>
+                      {summary?.recordId === selectedRecord.id && summary.text && (
+                        <div className="summary-text">
+                          <p lang={summary.lang}>{summary.text}</p>
+                          <div>
+                            <button
+                              className="text-button"
+                              onClick={() => (speakingText === summary.text ? stopSpeaking() : speakAnswer(summary.text, summary.lang))}
+                            >
+                              {speakingText === summary.text ? '■ Stop' : '▶ Play again'}
+                            </button>
+                            <button
+                              className="text-button"
+                              onClick={() =>
+                                navigator.clipboard
+                                  ?.writeText(summary.text)
+                                  .then(() => setStatus('Summary copied. Paste it into a message to the patient.'))
+                              }
+                            >
+                              Copy for WhatsApp / SMS
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
                     {selectedRecord.transcript && (
                       <details className="source-text">
                         <summary>What was dictated</summary>
@@ -1111,7 +1236,7 @@ function App() {
             </div>
             <div className="panel settings-panel">
               <div>
-                <span className="eyebrow">ACTIVE VOICE PROVIDER</span>
+                <span className="eyebrow">SARVAM AI</span>
                 <h3>{provider ? 'Sarvam voice mode' : 'Browser voice mode'}</h3>
                 <p>
                   {sarvamConfigured
@@ -1121,6 +1246,19 @@ function App() {
               </div>
               <span className="provider-pill">● {provider ? 'Sarvam' : 'Browser'}</span>
             </div>
+            {sarvamConfigured && (
+              <div className="panel products-panel">
+                <span className="eyebrow">SARVAM PRODUCTS IN USE</span>
+                <ul>
+                  {SARVAM_PRODUCTS.map(([name, use]) => (
+                    <li key={name}>
+                      <b>{name}</b>
+                      <span>{use}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="panel settings-panel">
               <div>
                 <span className="eyebrow">TRY IT</span>
@@ -1128,7 +1266,7 @@ function App() {
                 <p>Hear a short sample in your selected language.</p>
               </div>
               <div className="button-pair">
-                <button className="secondary" onClick={() => speakAnswer(TEST_LINE[lang])}>
+                <button className="secondary" onClick={() => speakAnswer(testLine, builtIn || translated ? lang : 'en-IN')}>
                   ▶ Test voice
                 </button>
                 <button className="secondary" onClick={stopSpeaking}>

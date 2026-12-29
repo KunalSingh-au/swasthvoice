@@ -31,22 +31,29 @@ export async function answerQuestion(question, records, chosen, sarvam) {
     const detected = await detectLanguage(question).catch(() => '');
     if (SUPPORTED.includes(detected) && detected !== 'en-IN') lang = detected;
   }
-  if (BUILT_IN.includes(lang)) {
-    if (!sarvam || intentOf(question, records) !== 'help') return { text: answerPatientQuestion(question, records, lang), lang };
-    const english = await translateWithSarvam(question, 'en-IN').catch(() => question);
-    return { text: answerPatientQuestion(english, records, lang), lang, translated: true };
-  }
-  if (!sarvam) return { text: answerPatientQuestion(question, records, 'en-IN'), lang: 'en-IN' };
-  const english = await translateWithSarvam(question, 'en-IN', lang);
+  if (!sarvam) return BUILT_IN.includes(lang) ? { text: answerPatientQuestion(question, records, lang), lang } : { text: answerPatientQuestion(question, records, 'en-IN'), lang: 'en-IN' };
+  if (lang === 'en-IN') return { text: answerPatientQuestion(question, records, 'en-IN'), lang };
+  // The facts are worked out in English from the saved record, then Sarvam Translate writes the whole
+  // sentence in the patient's language. (The record itself is in English, so built-in phrases would mix languages.)
+  const understood = BUILT_IN.includes(lang) && intentOf(question, records) !== 'help';
+  const english = understood ? question : await translateWithSarvam(question, 'en-IN', lang).catch(() => question);
   const answer = answerPatientQuestion(english, records, 'en-IN');
-  return { text: await translateWithSarvam(answer, lang, 'en-IN'), lang, translated: true };
+  try {
+    return { text: await translateWithSarvam(answer, lang, 'en-IN'), lang, translated: true };
+  } catch {
+    return BUILT_IN.includes(lang) ? { text: answerPatientQuestion(english, records, lang), lang } : { text: answer, lang: 'en-IN' };
+  }
 }
 
 /** Take-home summary of a record, in any supported language. */
 export async function summarize(record, lang, sarvam) {
-  if (BUILT_IN.includes(lang)) return { text: patientSummary(record, lang), lang };
-  if (!sarvam) return { text: patientSummary(record, 'en-IN'), lang: 'en-IN' };
-  return { text: await translateWithSarvam(patientSummary(record, 'en-IN'), lang, 'en-IN'), lang, translated: true };
+  if (!sarvam || lang === 'en-IN') return BUILT_IN.includes(lang) ? { text: patientSummary(record, lang), lang } : { text: patientSummary(record, 'en-IN'), lang: 'en-IN' };
+  try {
+    return { text: await translateWithSarvam(patientSummary(record, 'en-IN'), lang, 'en-IN'), lang, translated: true };
+  } catch (error) {
+    if (BUILT_IN.includes(lang)) return { text: patientSummary(record, lang), lang };
+    throw error;
+  }
 }
 
 /** Interface text for languages without built-in phrases, translated once and kept on this device. */
